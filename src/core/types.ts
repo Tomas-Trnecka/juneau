@@ -209,6 +209,13 @@ export type AiAdapterInput = {
   messages: AiMessage[];
   /** Optional application context passed through — adapter can use or ignore */
   context?: Record<string, unknown>;
+  /**
+   * Aborted when the user stops the stream, a new message is sent or the chat
+   * unmounts. Adapters should pass it to `fetch` (or stop work otherwise) so
+   * the backend stops generating. Optional: an adapter that ignores it still
+   * works — Juneau just stops reading its stream.
+   */
+  signal?: AbortSignal;
 };
 
 // ─── Juneau wire protocol ─────────────────────────────────────────────────────

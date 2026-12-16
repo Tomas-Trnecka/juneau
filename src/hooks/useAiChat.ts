@@ -90,8 +90,24 @@ export function useAiChat({
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Ref so consumeStream callback always sees latest messages without stale closure
+  // One controller per send. Its signal goes to the adapter (so fetch is
+  // cancelled) and to consumeStream (so late events are dropped).
   const abortRef = useRef<AbortController | null>(null);
+
+  // Abort on unmount, but only after a microtask: StrictMode's simulated
+  // unmount is followed synchronously by a re-mount, and aborting then would
+  // cancel a greeting the consumer sent once on mount.
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const pending = abortRef.current;
+      queueMicrotask(() => {
+        if (!mountedRef.current) pending?.abort();
+      });
+    };
+  }, []);
 
   // onMessagesChange fires only when the conversation settles (stream done,
   // proposal resolved, reset) — never per token. The flag is raised at those
@@ -106,6 +122,15 @@ export function useAiChat({
     shouldNotifyRef.current = false;
     onMessagesChangeRef.current?.(messages);
   }, [messages, isLoading]);
+
+  // A stopped stream may settle after a newer send has started. Only the send
+  // that still owns abortRef may touch the shared loading state.
+  const settle = useCallback((abort: AbortController) => {
+    if (abortRef.current !== abort) return;
+    shouldNotifyRef.current = true;
+    setIsLoading(false);
+    setIsConnecting(false);
+  }, []);
 
   const appendPartToLast = useCallback((part: AiMessagePart) => {
     setMessages(prev => {
@@ -189,7 +214,11 @@ export function useAiChat({
         [...currentMessages, userMessage],
         historyLimit ?? Number.POSITIVE_INFINITY
       );
-      const stream = adapter.sendMessage({ messages: serializeHistory(history), context });
+      const stream = adapter.sendMessage({
+        messages: serializeHistory(history),
+        context,
+        signal: abort.signal,
+      });
 
       await consumeStream(
         stream,
@@ -216,16 +245,17 @@ export function useAiChat({
         abort.signal
       );
     } catch (err) {
+      // Stopping is not a failure: fetch rejects with an AbortError, and the
+      // text streamed so far stays as the answer.
+      if (abort.signal.aborted) return;
       const message = err instanceof Error ? err.message : 'Unknown error occurred';
       setError(message);
       ensureAssistantBubble();
       appendPartToLast({ type: 'error', message });
     } finally {
-      shouldNotifyRef.current = true;
-      setIsLoading(false);
-      setIsConnecting(false);
+      settle(abort);
     }
-  }, [adapter, context, historyLimit, appendTextToLast, appendPartToLast]);
+  }, [adapter, context, historyLimit, appendTextToLast, appendPartToLast, settle]);
 
   const sendMessage = useCallback(async () => {
     const trimmed = input.trim();
@@ -267,7 +297,11 @@ export function useAiChat({
     };
 
     try {
-      const stream = adapter.sendMessage({ messages: serializeHistory([syntheticContext]), context });
+      const stream = adapter.sendMessage({
+        messages: serializeHistory([syntheticContext]),
+        context,
+        signal: abort.signal,
+      });
       await consumeStream(
         stream,
         (event: AiStreamEvent) => {
@@ -285,15 +319,14 @@ export function useAiChat({
         abort.signal
       );
     } catch (err) {
+      if (abort.signal.aborted) return;
       const message = err instanceof Error ? err.message : 'Unknown error occurred';
       setError(message);
       appendPartToLast({ type: 'error', message });
     } finally {
-      shouldNotifyRef.current = true;
-      setIsLoading(false);
-      setIsConnecting(false);
+      settle(abort);
     }
-  }, [isLoading, adapter, context, appendTextToLast, appendPartToLast]);
+  }, [isLoading, adapter, context, appendTextToLast, appendPartToLast, settle]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();

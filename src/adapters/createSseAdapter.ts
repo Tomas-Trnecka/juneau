@@ -151,6 +151,7 @@ export function createSseAdapter(url: string, options: SseAdapterOptions = {}): 
       const response = await fetch(url, {
         method,
         credentials,
+        signal: input.signal,
         headers: {
           'Content-Type': 'application/json',
           ...staticHeaders,

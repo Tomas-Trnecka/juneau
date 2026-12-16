@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { useEffect, useRef } from 'react';
 import { renderHook, act } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
 import type { AiBackendAdapter, AiMessage, AiStreamEvent } from '../core/types';
@@ -205,5 +206,209 @@ describe('useAiChat', () => {
 
     expect(result.current.messages).toHaveLength(1);
     expect(result.current.messages[0].id).toBe('u9');
+  });
+});
+
+/** Rejects like fetch does once the signal is aborted. */
+function abortable(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise((_, reject) => {
+    signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+  });
+}
+
+const tick = () => act(async () => { await new Promise(r => setTimeout(r, 10)); });
+
+describe('useAiChat — abort', () => {
+  it('aborts the adapter signal on stop and keeps the text streamed so far without an error', async () => {
+    let signal: AbortSignal | undefined;
+    const adapter: AiBackendAdapter = {
+      async *sendMessage(input) {
+        signal = input.signal;
+        yield { type: 'text', text: 'partial' };
+        await abortable(input.signal);
+      },
+    };
+    const { result } = renderHook(() => useAiChat({ adapter }));
+    act(() => result.current.setInput('go'));
+
+    const sending = act(() => result.current.sendMessage());
+    await tick();
+    act(() => result.current.stop());
+    await sending;
+
+    expect(signal?.aborted).toBe(true);
+    expect(result.current.error).toBeNull();
+    expect(result.current.messages[1].parts).toEqual([{ type: 'text', text: 'partial' }]);
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isConnecting).toBe(false);
+  });
+
+  it('adds no error when stopped before the first token', async () => {
+    const adapter: AiBackendAdapter = {
+      async *sendMessage(input) {
+        await abortable(input.signal);
+      },
+    };
+    const { result } = renderHook(() => useAiChat({ adapter }));
+    act(() => result.current.setInput('go'));
+
+    const sending = act(() => result.current.sendMessage());
+    await tick();
+    act(() => result.current.stop());
+    await sending;
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.messages.map(m => m.role)).toEqual(['user']);
+    expect(result.current.isConnecting).toBe(false);
+  });
+
+  it('aborts the greeting signal on stop without an error', async () => {
+    let signal: AbortSignal | undefined;
+    const adapter: AiBackendAdapter = {
+      async *sendMessage(input) {
+        signal = input.signal;
+        yield { type: 'text', text: 'Hi' };
+        await abortable(input.signal);
+      },
+    };
+    const { result } = renderHook(() => useAiChat({ adapter }));
+
+    const greeting = act(() => result.current.sendGreeting('greet'));
+    await tick();
+    act(() => result.current.stop());
+    await greeting;
+
+    expect(signal?.aborted).toBe(true);
+    expect(result.current.error).toBeNull();
+    expect(result.current.messages[0].parts).toEqual([{ type: 'text', text: 'Hi' }]);
+  });
+
+  it('aborts the adapter signal when the hook unmounts', async () => {
+    let signal: AbortSignal | undefined;
+    const adapter: AiBackendAdapter = {
+      async *sendMessage(input) {
+        signal = input.signal;
+        await abortable(input.signal);
+      },
+    };
+    const { result, unmount } = renderHook(() => useAiChat({ adapter }));
+
+    let sending!: Promise<void>;
+    act(() => { sending = result.current.sendMessageWithText('go'); });
+    await tick();
+    unmount();
+    await act(() => sending);
+
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('keeps a greeting sent once on mount alive under StrictMode', async () => {
+    const adapter = makeAdapter([{ type: 'text', text: 'Hello' }, { type: 'done' }]);
+    const { result } = renderHook(
+      () => {
+        const sent = useRef(false);
+        const chat = useAiChat({ adapter });
+        useEffect(() => {
+          if (sent.current) return;
+          sent.current = true;
+          void chat.sendGreeting('init');
+        }, []);
+        return chat;
+      },
+      { reactStrictMode: true }
+    );
+    await tick();
+
+    expect(result.current.messages[0].parts).toEqual([{ type: 'text', text: 'Hello' }]);
+  });
+
+  it('aborts the previous signal when a new message is sent', async () => {
+    const signals: AbortSignal[] = [];
+    const adapter: AiBackendAdapter = {
+      async *sendMessage(input) {
+        if (input.signal) signals.push(input.signal);
+        await abortable(input.signal);
+      },
+    };
+    const { result, unmount } = renderHook(() => useAiChat({ adapter }));
+
+    // Both calls use the same render's callback, so the second is not blocked by isLoading.
+    const send = result.current.sendMessageWithText;
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = send('first');
+      second = send('second');
+    });
+    await tick();
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+
+    unmount();
+    await act(() => Promise.all([first, second]));
+  });
+
+  it('aborts the previous signal when a greeting is sent', async () => {
+    const signals: AbortSignal[] = [];
+    const adapter: AiBackendAdapter = {
+      async *sendMessage(input) {
+        if (input.signal) signals.push(input.signal);
+        await abortable(input.signal);
+      },
+    };
+    const { result, unmount } = renderHook(() => useAiChat({ adapter }));
+
+    const { sendMessageWithText, sendGreeting } = result.current;
+    let first!: Promise<void>;
+    let greeting!: Promise<void>;
+    act(() => {
+      first = sendMessageWithText('first');
+      greeting = sendGreeting('greet');
+    });
+    await tick();
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+
+    unmount();
+    await act(() => Promise.all([first, greeting]));
+  });
+
+  it('keeps a newer send loading when a stopped stream settles late', async () => {
+    let releaseFirst!: () => void;
+    let calls = 0;
+    // The first call ignores the signal, like a custom adapter that does not honour it.
+    const adapter: AiBackendAdapter = {
+      async *sendMessage(input) {
+        calls += 1;
+        if (calls === 1) {
+          await new Promise<void>(r => { releaseFirst = r; });
+          yield { type: 'done' };
+          return;
+        }
+        await abortable(input.signal);
+      },
+    };
+    const { result, unmount } = renderHook(() => useAiChat({ adapter }));
+
+    let first!: Promise<void>;
+    act(() => { first = result.current.sendMessageWithText('first'); });
+    await tick();
+    act(() => result.current.stop());
+    let second!: Promise<void>;
+    act(() => { second = result.current.sendMessageWithText('second'); });
+    await tick();
+    await act(async () => {
+      releaseFirst();
+      await first;
+    });
+
+    expect(result.current.isLoading).toBe(true);
+
+    unmount();
+    await act(() => second);
   });
 });

@@ -8,26 +8,33 @@ import type { AiBackendAdapter, AiAdapterInput, AiStreamEvent } from '../core/ty
  */
 export const mockAdapter: AiBackendAdapter = {
   async *sendMessage(input: AiAdapterInput): AsyncIterable<AiStreamEvent> {
-    const lastUserMessage = [...input.messages].reverse().find(m => m.role === 'user');
-    const query = lastUserMessage ? getMessageText(lastUserMessage).toLowerCase() : '';
-
-    if (query.includes('activity') || query.includes('progress') || query.includes('document') || query.includes('dokument')) {
-      yield* scenarioActivity();
-    } else if (query.includes('table') || query.includes('data') || query.includes('list') || query.includes('show')) {
-      yield* scenarioTable();
-    } else if (query.includes('proposal') || query.includes('suggest') || query.includes('recommend')) {
-      yield* scenarioProposal();
-    } else if (query.includes('entity') || query.includes('card') || query.includes('detail') || query.includes('find')) {
-      yield* scenarioEntity();
-    } else if (query.includes('help') || query.includes('what can') || query.includes('how do')) {
-      yield* scenarioHelp();
-    } else if (query.includes('error') || query.includes('fail') || query.includes('break')) {
-      yield* scenarioError();
-    } else {
-      yield* scenarioDefault(query);
+    for await (const event of pickScenario(input)) {
+      if (input.signal?.aborted) return;
+      yield event;
     }
   }
 };
+
+async function* pickScenario(input: AiAdapterInput): AsyncIterable<AiStreamEvent> {
+  const lastUserMessage = [...input.messages].reverse().find(m => m.role === 'user');
+  const query = lastUserMessage ? getMessageText(lastUserMessage).toLowerCase() : '';
+
+  if (query.includes('activity') || query.includes('progress') || query.includes('document') || query.includes('dokument')) {
+    yield* scenarioActivity();
+  } else if (query.includes('table') || query.includes('data') || query.includes('list') || query.includes('show')) {
+    yield* scenarioTable();
+  } else if (query.includes('proposal') || query.includes('suggest') || query.includes('recommend')) {
+    yield* scenarioProposal();
+  } else if (query.includes('entity') || query.includes('card') || query.includes('detail') || query.includes('find')) {
+    yield* scenarioEntity();
+  } else if (query.includes('help') || query.includes('what can') || query.includes('how do')) {
+    yield* scenarioHelp();
+  } else if (query.includes('error') || query.includes('fail') || query.includes('break')) {
+    yield* scenarioError();
+  } else {
+    yield* scenarioDefault(query);
+  }
+}
 
 async function* scenarioActivity(): AsyncIterable<AiStreamEvent> {
   yield {

@@ -126,6 +126,7 @@ export function createFetchStreamAdapter(
       const response = await fetch(url, {
         method,
         credentials,
+        signal: input.signal,
         headers: {
           'Content-Type': 'application/json',
           ...staticHeaders,

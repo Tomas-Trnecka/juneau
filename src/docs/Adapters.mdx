@@ -132,7 +132,7 @@ import OpenAI from 'openai';
 const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 export const openAiAdapter: AiBackendAdapter = {
-  async *sendMessage({ messages }: AiAdapterInput): AsyncIterable<AiStreamEvent> {
+  async *sendMessage({ messages, signal }: AiAdapterInput): AsyncIterable<AiStreamEvent> {
     const stream = await client.chat.completions.create({
       model: 'gpt-4o',
       stream: true,
@@ -143,7 +143,7 @@ export const openAiAdapter: AiBackendAdapter = {
           .map(p => (p as { text: string }).text)
           .join(''),
       })),
-    });
+    }, { signal }); // cancels the request when the user presses stop
 
     for await (const chunk of stream) {
       const text = chunk.choices[0]?.delta?.content;
@@ -161,11 +161,12 @@ export const openAiAdapter: AiBackendAdapter = {
 import type { AiBackendAdapter, AiAdapterInput, AiStreamEvent } from 'juneau';
 
 export const myBackendAdapter: AiBackendAdapter = {
-  async *sendMessage({ messages, context }: AiAdapterInput): AsyncIterable<AiStreamEvent> {
+  async *sendMessage({ messages, context, signal }: AiAdapterInput): AsyncIterable<AiStreamEvent> {
     const response = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages, context }),
+      signal, // aborted when the user presses stop, so the request is cancelled
     });
 
     if (!response.ok || !response.body) {
