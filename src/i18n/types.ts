@@ -44,6 +44,11 @@ export type JuneauLabels = {
   // AiError
   errorDismiss: string;
 
+  // AiChat — visually hidden status region read by screen readers
+  statusGenerating: string;
+  statusFinished: string;
+  statusStopped: string;
+
   // AiChatHistoryList
   historyEmpty: string;
   historyDeleteChat: string;

@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { AiEntity, AiMessage } from '../../core/types';
 import type { AiInputAction } from '../AiInput/AiInput';
 import { AiMessageList } from '../AiMessageList/AiMessageList';
 import { AiInput } from '../AiInput/AiInput';
 import { AiError } from '../AiError/AiError';
+import { AiChatStatus } from '../AiChatStatus/AiChatStatus';
 import type { RenderPartFn } from '../parts/AiMessagePartRenderer';
 import styles from './AiChat.module.css';
 
@@ -63,8 +65,9 @@ type Props = {
 
 /**
  * Presentational chat body — message list, input bar, and error banner.
- * Contains no state or hooks. The parent is responsible for calling useAiChat
- * and passing the results here.
+ * Holds no conversation state: the parent calls useAiChat and passes the
+ * results here. The only local state counts stop presses, so the hidden
+ * status region can announce "stopped" instead of "finished".
  *
  * Used by AiSidebar (inside the sidebar chrome) and directly in dashboard
  * or any other layout where you want chat without the sidebar wrapper.
@@ -93,6 +96,14 @@ export function AiChat({
   className,
   style,
 }: Props) {
+  const [stopCount, setStopCount] = useState(0);
+  const handleStop = onStop && (() => {
+    setStopCount(count => count + 1);
+    onStop();
+  });
+  // First child in both layouts, so the region survives the switch from the
+  // centred empty layout and screen readers keep tracking it.
+  const status = <AiChatStatus isLoading={isLoading} hasError={error != null} stopCount={stopCount} />;
   const errorBanner = error && <AiError message={error} />;
   const aboveInputSlot = aboveInput != null && (
     <div className={styles.aboveInput} data-juneau="above-input" data-juneau-above-input="">
@@ -104,7 +115,7 @@ export function AiChat({
       value={input}
       onChange={onInputChange}
       onSend={onSend}
-      onStop={onStop}
+      onStop={handleStop}
       isLoading={isLoading}
       placeholder={placeholder}
       actions={actions}
@@ -119,6 +130,7 @@ export function AiChat({
         style={style}
         data-juneau="chat"
       >
+        {status}
         <div className={styles.start} data-juneau="chat-start">
           <div className={styles.startColumn}>
             {emptyState ?? (
@@ -150,6 +162,8 @@ export function AiChat({
       style={style}
       data-juneau="chat"
     >
+      {status}
+
       <AiMessageList
         messages={messages}
         isLoading={isLoading}

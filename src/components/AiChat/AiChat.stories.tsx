@@ -15,7 +15,7 @@ const meta: Meta<typeof AiChat> = {
       description: {
         component: `
 Presentational chat body — message list, input, and error banner with no surrounding chrome.
-Contains no state or hooks. The parent calls \`useAiChat\` and passes the results as props.
+Holds no conversation state. The parent calls \`useAiChat\` and passes the results as props.
 
 Use this when you want to embed the chat experience in your own layout — a dashboard card,
 a modal, a full-page panel — without the fixed-width sidebar wrapper.

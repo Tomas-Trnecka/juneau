@@ -36,7 +36,9 @@ export function AiMessageList({ messages, isLoading, isConnecting, onProposalCon
   }, [messages, isLoading]);
 
   return (
-    <div className={styles.list} data-juneau="message-list">
+    // aria-live="off": the log role would otherwise read every streamed token.
+    // Start, finish and stop are announced by AiChatStatus instead.
+    <div className={styles.list} role="log" aria-live="off" data-juneau="message-list">
       {messages.length === 0 &&
         (emptyState ?? (
           <div className={styles.empty} data-juneau="empty-state">
