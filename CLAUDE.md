@@ -55,6 +55,7 @@ src/
   components/     # UI components — presentation only, no adapter/hook logic
     AiChat/       # Headless chat body (message list + input + error), no chrome
     AiChatHeader/ # Shared header (icon + title + reset) used by all layouts
+    AiChatStatus/ # Visually hidden live region used by AiChat, not exported
     AiSidebar/    # AiChatHeader + AiChat wrapped in sidebar chrome
     AiChatHistoryList/
     AiMessageList/
@@ -85,7 +86,7 @@ src/
 
 ### Key architectural distinction: AiChat vs AiSidebar
 
-`AiChat` is the headless chat body — `AiMessageList + AiInput + AiError` in a flex column with no surrounding chrome. It accepts all state as props (no hook inside). The parent calls `useAiChat` and passes results down.
+`AiChat` is the headless chat body — `AiMessageList + AiInput + AiError` in a flex column with no surrounding chrome. It accepts all conversation state as props; its only local state is a stop-press counter for the screen-reader status region. The parent calls `useAiChat` and passes results down.
 
 `AiSidebar` is `AiChatHeader + AiChat` wrapped in a fixed-width `<aside>` with a border. It reads the conversation from the nearest `AiChatProvider` (`useAiChatContext`), so it must render inside one.
 
@@ -94,6 +95,8 @@ src/
 Both accept `aboveInput?: ReactNode` — a slot rendered between `AiMessageList`/`AiError` and `AiInput` inside a `data-juneau="above-input"` wrapper (`flex-shrink: 0`, full width). Omitted/null renders nothing, not even the wrapper. `AiSidebar` just forwards it, so it disappears with the chat body when minimized.
 
 `AiChat` also accepts `centerInputWhenEmpty?: boolean` and `belowInput?: ReactNode`: with no messages, the empty state, error, `aboveInput`, input and `belowInput` stack in one centred column (`data-juneau="chat-start"`, `data-juneau="below-input"`); the first message restores the default layout and drops `belowInput`.
+
+Accessibility: `AiMessageList` is `role="log"` with `aria-live="off"` (no token-by-token reading). `AiChat` renders a visually hidden `role="status"` region (`AiChatStatus`, `data-juneau="status"`) as the first child in both layouts, so it survives the switch out of the centred layout; it announces generating / finished / stopped, and stays empty after an error, which `AiError` announces as `role="alert"`.
 
 Use `AiChat` directly when you want chat embedded in your own layout (dashboard card, modal, full-page). Use `AiSidebar` when you want the pre-built panel.
 
@@ -224,6 +227,7 @@ added to `JuneauLabels`, to **both** `en.ts` and `cs.ts`, and to the README labe
 | `proposalConfirm` | `AiProposalCard` fallback confirm label |
 | `proposalCancel` | `AiProposalCard` fallback cancel label |
 | `errorDismiss` | `AiError` dismiss button `aria-label` |
+| `statusGenerating` / `statusFinished` / `statusStopped` | `AiChatStatus` (rendered by `AiChat`), visually hidden `role="status"` region |
 | `proposalConfirmed` / `proposalCancelled` / `proposalExpired` | `AiProposalCard` resolved-state badges |
 | `historyEmpty` | `AiChatHistoryList` empty state |
 | `historyDeleteChat` | `AiChatHistoryList` delete button `aria-label` |
@@ -250,6 +254,7 @@ The primary hook. Returns:
 | `sendMessage()` | Send the current `input` value as a user message |
 | `sendMessageWithText(text)` | Send a message programmatically without touching `input` state |
 | `sendGreeting(contextHint)` | Trigger the adapter and stream a response as an **assistant-only** message — no user bubble shown. Use for proactive greetings on page load. |
+| `stop()` | Aborts the in-flight stream and the adapter's `signal`; no error, the partial answer stays |
 | `isLoading` | `true` while streaming |
 | `error` | Last error string, or `null` |
 | `reset(nextMessages?)` | Clear all messages (or replace with a restored chat), abort any in-flight stream |
@@ -257,6 +262,13 @@ The primary hook. Returns:
 | `cancelProposal(id)` | Marks the proposal `resolved: 'cancelled'` in state, then calls `onProposalCancel` |
 
 Options: `adapter`, `context?`, `onProposalConfirm?`, `onProposalCancel?`, `initialMessages?` (restored conversation), `historyLimit?` (max messages sent to the adapter per request — token saving; rendering is never trimmed and the cut never splits an exchange), `onMessagesChange?` (fires when the conversation settles — stream done, proposal resolved, reset; never per token — use to persist).
+
+Each send gets its own `AbortController`; its signal reaches the adapter as `AiAdapterInput.signal`
+and is aborted by `stop()`, the next send, `reset()` and unmount. An abort is never an error. Only
+the send that still owns the controller may reset the loading state, so a stopped stream that
+settles late cannot end a newer one. The unmount abort waits one microtask so StrictMode's simulated
+unmount and re-mount does not cancel a greeting sent on mount. Built-in adapters pass the signal to
+`fetch`.
 
 ## AiChatProvider / AiChatContext
 

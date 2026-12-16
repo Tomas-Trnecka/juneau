@@ -32,6 +32,7 @@ Outside a guaranteed provider use `useAiChatContextSafe()` — returns `AiChatCo
 Low-level hook for custom UIs. Options: `adapter`, `context?`, `onProposalConfirm?`, `onProposalCancel?`, `initialMessages?` (restored conversation), `historyLimit?` (max messages sent to adapter per request — token saving, rendering never trimmed), `onMessagesChange?` (fires when conversation settles — stream done, proposal resolved, reset; never per token — use to persist)
 Returns: `messages`, `input`, `setInput`, `sendMessage`, `sendMessageWithText`, `sendGreeting`, `stop`, `isLoading`, `isConnecting`, `error`, `reset(nextMessages?)` (pass messages to switch to another stored chat), `confirmProposal`, `cancelProposal`
 `confirmProposal`/`cancelProposal` also mark the proposal `resolved` in message state — the card renders disabled with a badge.
+Each send gets its own `AbortController`; its signal is passed to the adapter as `input.signal` and aborted by `stop()`, by the next send or greeting, by `reset()` and on unmount. An abort is not an error: no error part, `error` stays `null`, the assistant message keeps the text streamed so far, `isLoading`/`isConnecting` return to `false`.
 
 ## Components
 
@@ -44,6 +45,7 @@ Has minimize/restore button. Minimized = compact header bar at bottom-right. Ani
 Headless chat body (message list + input + error). Requires explicit props from useAiChat.
 Use when embedding chat in a custom layout instead of using AiSidebar.
 Props: `messages`, `input`, `isLoading`, `isConnecting`, `error`, `onInputChange`, `onSend`, `onStop?`, `onProposalConfirm`, `onProposalCancel`, `onEntityClick?`, `placeholder?`, `assistantIcon?`, `actions?`, `sendIcon?`, `renderPart?`, `emptyState?`, `aboveInput?`, `centerInputWhenEmpty?`, `belowInput?`, `className?`, `style?`.
+Accessibility: the message list is `role="log"` with `aria-live="off"` (streamed tokens are not read one by one). A visually hidden `role="status"` region (`data-juneau="status"`, first child of the chat root) announces `statusGenerating` when loading starts, `statusFinished` when it ends, `statusStopped` when it ends through the stop button, and nothing when it ends with an error (AiError keeps `role="alert"`). A stop made by calling the hook's `stop()` directly, or a `reset()` during a stream, is announced as finished.
 `aboveInput?: ReactNode` renders consumer content between the message list / error and the input, wrapped in `[data-juneau="above-input"][data-juneau-above-input]`. Omitted or null = nothing rendered, no wrapper. AiSidebar forwards the same prop (hidden while minimized).
 
 `AiChat` `centerInputWhenEmpty?: boolean` + `belowInput?: ReactNode`: with no messages, empty state + input + `belowInput` stack centred in `[data-juneau="chat-start"]` (`belowInput` in `[data-juneau="below-input"]`); the first message restores the default layout.
@@ -150,16 +152,19 @@ interface AiBackendAdapter {
 type AiAdapterInput = {
   messages: AiMessage[];
   context?: Record<string, unknown>;
+  signal?: AbortSignal; // aborted on stop(), next send, reset() and unmount
 };
 ```
+
+Custom adapters should honour `signal`: pass it to `fetch` (`fetch(url, { signal: input.signal })`) or stop work when it aborts, so the backend stops generating. An adapter that ignores it still works — Juneau stops reading its stream, but the request keeps running. A rejection caused by the abort (e.g. `AbortError`) is not shown as an error.
 
 ## Built-in adapters
 
 - `createSseAdapter(url, options?)` — SSE streaming. Default parser understands Juneau wire protocol first, falls back to OpenAI format (`choices[0].delta.content`). Options: `method`, `headers`, `getHeaders`, `getBody`, `getMessages` (transform the history before sending), `credentials`, `parseEvent`.
 - `createFetchStreamAdapter(url, options?)` — raw chunked HTTP / NDJSON. Default parser understands Juneau wire protocol; falls back to treating unknown chunks as plain text. Options: `method`, `headers`, `getHeaders`, `getBody`, `credentials`, `parseChunk`.
-- `mockAdapter` — dev-only, keyword-triggered scenarios: table, entity, proposal, activity, help, error.
+- `mockAdapter` — dev-only, keyword-triggered scenarios: table, entity, proposal, activity, help, error. Emits nothing more once `signal` is aborted.
 
-Both adapters accept `credentials?: RequestCredentials` for cross-origin cookie auth (`'include'`).
+Both adapters accept `credentials?: RequestCredentials` for cross-origin cookie auth (`'include'`), and pass `input.signal` to `fetch`, so `stop()` cancels the HTTP request.
 
 ## Chat history helpers
 
@@ -306,12 +311,12 @@ All visual values are CSS custom properties prefixed `--juneau-` (colors, radius
 ## Labels (i18n)
 
 Every UI string is a key of `JuneauLabels`; pass `labels?: Partial<JuneauLabels>` to `JuneauProvider` (omitted keys fall back to `juneauEn`). Built-in locales: `juneauEn`, `juneauCs`.
-Keys: `sidebarTitle`, `resetConversation`, `clearConversation` (not read by any built-in component), `minimizeSidebar`, `expandSidebar`, `userLabel`, `inputPlaceholder`, `sendMessage`, `stopMessage`, `typingMessage`, `connectingMessage`, `emptyStateText`, `emptyStateHint`, `proposalConfirm`, `proposalCancel`, `proposalConfirmed`, `proposalCancelled`, `proposalExpired`, `errorDismiss`, `actionAddFile`, `actionQuickActions`, `actionNew`, `actionHistory`, `actionRules`, `historyEmpty`, `historyDeleteChat`.
+Keys: `sidebarTitle`, `resetConversation`, `clearConversation` (not read by any built-in component), `minimizeSidebar`, `expandSidebar`, `userLabel`, `inputPlaceholder`, `sendMessage`, `stopMessage`, `typingMessage`, `connectingMessage`, `emptyStateText`, `emptyStateHint`, `proposalConfirm`, `proposalCancel`, `proposalConfirmed`, `proposalCancelled`, `proposalExpired`, `errorDismiss`, `statusGenerating`, `statusFinished`, `statusStopped` (screen-reader announcements), `actionAddFile`, `actionQuickActions`, `actionNew`, `actionHistory`, `actionRules`, `historyEmpty`, `historyDeleteChat`.
 
 ## Styling hooks
 
 Stable `data-juneau` attributes for plain-CSS targeting (hashed CSS Module class names are not public API):
-`sidebar`, `chat`, `header`, `header-icon`, `header-badge`, `header-reset`, `header-minimize`, `message-list`, `empty-state`, `message` (+ `data-juneau-role="user|assistant"`), `assistant-avatar`, `data-juneau-segment="bubble|card"`, `typing-indicator`, `above-input`, `chat-start`, `below-input`, `input`, `input-textarea`, `input-send`, `input-stop`, `error`, `history-list`, `table-part`, `entity-card`, `entity-list-part`, `proposal-card`, `activity-part` (+ `data-status`).
+`sidebar`, `chat`, `header`, `header-icon`, `header-badge`, `header-reset`, `header-minimize`, `message-list`, `empty-state`, `message` (+ `data-juneau-role="user|assistant"`), `assistant-avatar`, `data-juneau-segment="bubble|card"`, `typing-indicator`, `above-input`, `chat-start`, `below-input`, `input`, `input-textarea`, `input-send`, `input-stop`, `error`, `status` (visually hidden `role="status"` region), `history-list`, `table-part`, `entity-card`, `entity-list-part`, `proposal-card`, `activity-part` (+ `data-status`).
 
 ## Exports
 

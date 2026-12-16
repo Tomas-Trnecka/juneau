@@ -50,6 +50,8 @@ type AiStreamEvent =
   | { type: 'error'; message: string }     // stream failed
 ```
 
+`AiAdapterInput` is `{ messages, context?, signal? }`. `signal` is an `AbortSignal` that Juneau aborts when the user stops the stream, sends the next message, resets the chat or unmounts it. Pass it to `fetch` so the request is cancelled and your backend stops generating — the built-in adapters do this for you. It is optional: an adapter that ignores it still works, but the request keeps running in the background after a stop.
+
 This means your API keys stay on your backend, you control auth, rate limiting, model selection — Juneau just renders whatever comes back.
 
 ---
@@ -162,11 +164,12 @@ If neither factory fits, implementing the interface directly takes about 10 line
 import type { AiBackendAdapter } from 'juneau';
 
 export const myAdapter: AiBackendAdapter = {
-  async *sendMessage({ messages, context }) {
+  async *sendMessage({ messages, context, signal }) {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages }),
+      signal, // cancels the request when the user presses stop
     });
 
     const reader = res.body!.getReader();
@@ -182,6 +185,8 @@ export const myAdapter: AiBackendAdapter = {
   },
 };
 ```
+
+**Honour the `signal`.** Pass `input.signal` to `fetch`, or check `signal.aborted` and stop work, so stopping in the UI also stops the request. The `AbortError` that `fetch` throws after an abort is expected: Juneau does not show it as an error, and the text streamed so far stays as the answer.
 
 ---
 
@@ -387,6 +392,8 @@ Shipped for local development. No backend needed — responds to keywords in the
 | `"help"`, `"what can you do"` | Capability overview |
 | `"error"`, `"fail"` | Simulated error response |
 | anything else | Explains the available triggers |
+
+It honours `signal` too: once the stream is stopped it emits nothing more.
 
 ```ts
 import { mockAdapter } from 'juneau';
@@ -602,6 +609,10 @@ function MyPage() {
 | `belowInput` | `ReactNode` | Content below the input in the centred empty layout (e.g. suggestions). Not rendered otherwise. |
 | `className` / `style` | `string` / `CSSProperties` | Applied to the root element. |
 
+**Screen readers:**
+
+The message list is a `role="log"` with `aria-live="off"`, so a streamed answer is not read out token by token. Instead, a visually hidden `role="status"` region (`data-juneau="status"`, the first child of the chat root) announces state changes: `statusGenerating` when loading starts, `statusFinished` when the answer is complete and `statusStopped` when it was ended with the stop button. When a stream ends with an error the region is cleared and the error banner, a `role="alert"`, is announced instead. Calling `stop()` from your own code, not through the stop button, is announced as finished, and so is a `reset()` during a stream.
+
 **Centred empty layout (`centerInputWhenEmpty`, `belowInput`):**
 
 A start page in the style of a search box: while the conversation is empty, the `emptyState`, the error banner, the `aboveInput` slot, the input and `belowInput` stack in one column centred in `[data-juneau="chat-start"]`, which scrolls as a whole when it outgrows the chat. The first message switches to the default layout — messages above, input at the bottom — and `belowInput` is no longer rendered.
@@ -688,7 +699,7 @@ const {
   sendMessage,         // () => Promise<void> — sends current input as user message
   sendMessageWithText, // (text: string) => Promise<void> — send programmatically, no input state change
   sendGreeting,        // (contextHint: string) => Promise<void> — assistant speaks first, no user bubble shown
-  stop,                // () => void — abort in-flight stream, keep existing messages
+  stop,                // () => void — abort in-flight stream and its request, keep existing messages
   isLoading,           // boolean — true while streaming
   isConnecting,        // boolean — true from send until first token arrives
   error,               // string | null — last error, cleared on next send
@@ -792,7 +803,7 @@ const adapter = createSseAdapter('https://api.example.com/chat', {
 
 **Stop button feedback:**
 
-When `onStop` is provided, the send button becomes a stop button while streaming. After the user hits stop, `isLoading` goes false immediately and the existing partial response stays visible in the conversation — there's no error state, the stream just ends cleanly where it was cut.
+When `onStop` is provided, the send button becomes a stop button while streaming. After the user hits stop, `isLoading` goes false immediately and the existing partial response stays visible in the conversation — there's no error state, the stream just ends cleanly where it was cut. The adapter's `signal` is aborted at the same time, so the built-in adapters cancel the HTTP request and the backend stops generating.
 
 ---
 
@@ -1106,6 +1117,7 @@ Beyond tokens, key elements carry stable `data-juneau` attributes so you can tar
 | `data-juneau="input"` | `AiInput` wrapper |
 | `data-juneau="input-textarea"` | `AiInput` textarea |
 | `data-juneau="error"` | `AiError` banner |
+| `data-juneau="status"` | Visually hidden `role="status"` region in `AiChat` that announces generating / finished / stopped to screen readers |
 | `data-juneau="history-list"` | `AiChatHistoryList` root |
 | `data-juneau="table-part"` | Table part wrapper |
 | `data-juneau="entity-card"` | Entity card (static and clickable) |
@@ -1153,6 +1165,9 @@ Pass any `Partial<JuneauLabels>` — omitted keys fall back to English:
 | `proposalCancelled` | `Cancelled` | `AiProposalCard` badge after cancel |
 | `proposalExpired` | `No longer available` | `AiProposalCard` badge for restored proposals |
 | `errorDismiss` | `Dismiss` | `AiError` dismiss button |
+| `statusGenerating` | `Generating answer…` | `AiChatStatus` region in `AiChat` when an answer starts |
+| `statusFinished` | `Answer finished` | `AiChatStatus` region in `AiChat` when the answer is complete |
+| `statusStopped` | `Answer stopped` | `AiChatStatus` region in `AiChat` when the answer was stopped with the stop button |
 | `historyEmpty` | `No previous chats` | `AiChatHistoryList` empty state |
 | `historyDeleteChat` | `Delete chat` | `AiChatHistoryList` delete button |
 | `actionAddFile` | `Add file` | `AiInput` toolbar |
